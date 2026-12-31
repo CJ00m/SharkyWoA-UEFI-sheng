@@ -1,0 +1,38 @@
+name: Menu Preview
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [menu-theme]
+
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: winuefi
+
+      - name: Build and run menu host test
+        run: |
+          clang -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror \
+            -Iwinuefi/Include winuefi/tests/test_sharky_menu_host.c -o /tmp/test_sharky_menu_host
+          mkdir -p preview
+          /tmp/test_sharky_menu_host preview
+
+      - name: Convert previews to JPG
+        run: |
+          python3 -m pip install --break-system-packages pillow
+          python3 - <<'PY'
+          from PIL import Image
+          from pathlib import Path
+          for p in Path('preview').glob('preview_*.ppm'):
+              im = Image.open(p)
+              im.save(p.with_suffix('.jpg'), quality=90)
+              p.unlink()
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: menu-preview
+          path: preview/*.jpg

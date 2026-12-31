@@ -1712,6 +1712,9 @@ ShengShowDynamicBootMenu (
   if (Cfg != NULL && Cfg->Title[0] != '\0') {
     SharkyCopyUtf8 (SpecPtr->Title, sizeof (SpecPtr->Title), Cfg->Title);
   }
+  if (Cfg != NULL && Cfg->Brand[0] != '\0') {
+    SharkyCopyUtf8 (SpecPtr->BrandName, sizeof (SpecPtr->BrandName), Cfg->Brand);
+  }
   /* Populate live hardware telemetry pill string */
   if (Hw != NULL && (Hw->RamGb > 0U || Hw->StorageGb > 0U)) {
     CHAR8 StorStr[24];

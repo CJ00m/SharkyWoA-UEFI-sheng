@@ -55,6 +55,7 @@ typedef struct {
   sharky_u32              HasLang;
   sharky_u32              RememberLast;    /* 1 = persist booted OS as new default */
   char                    Title[SHARKY_CFG_TITLE_CAP];
+  char                    Brand[SHARKY_CFG_LABEL_CAP];
   char                    DefaultMatch[SHARKY_CFG_LABEL_CAP];
   char                    OnceMatch[SHARKY_CFG_LABEL_CAP];
   char                    WindowsLabel[SHARKY_CFG_LABEL_CAP];
@@ -356,6 +357,7 @@ SharkyInitBootCfg (SHARKY_BOOT_CFG *Cfg)
   Cfg->HasLang = 0u;
   Cfg->RememberLast = 0u;
   Cfg->Title[0] = '\0';
+  Cfg->Brand[0] = '\0';
   Cfg->DefaultMatch[0] = '\0';
   Cfg->OnceMatch[0] = '\0';
   Cfg->WindowsLabel[0] = '\0';
@@ -422,6 +424,8 @@ SharkyParseBootCfg (const char *Data, sharky_usize Len, SHARKY_BOOT_CFG *Cfg)
       Cfg->RememberLast = (SharkyStrCaseEq (Val, "1") || SharkyStrCaseEq (Val, "true") || SharkyStrCaseEq (Val, "yes")) ? 1u : 0u;
     } else if (SharkyStrCaseEq (Key, "title")) {
       SharkyStrCopy (Cfg->Title, sizeof (Cfg->Title), Val);
+    } else if (SharkyStrCaseEq (Key, "brand") || SharkyStrCaseEq (Key, "brand_name") || SharkyStrCaseEq (Key, "brand_text")) {
+      SharkyStrCopy (Cfg->Brand, sizeof (Cfg->Brand), Val);
     } else if (SharkyStrCaseEq (Key, "once") || SharkyStrCaseEq (Key, "boot_once")) {
       SharkyStrCopy (Cfg->OnceMatch, sizeof (Cfg->OnceMatch), Val);
     } else if (SharkyStrCaseEq (Key, "default")) {
@@ -519,6 +523,11 @@ SharkyFormatBootCfg (const SHARKY_BOOT_CFG *Cfg, char *Out, sharky_usize Cap)
   if (Cfg->Title[0] != '\0') {
     SharkyAppendStr (Out, Cap, &Pos, "title=");
     SharkyAppendStr (Out, Cap, &Pos, Cfg->Title);
+    SharkyAppendStr (Out, Cap, &Pos, "\n");
+  }
+  if (Cfg->Brand[0] != '\0') {
+    SharkyAppendStr (Out, Cap, &Pos, "brand=");
+    SharkyAppendStr (Out, Cap, &Pos, Cfg->Brand);
     SharkyAppendStr (Out, Cap, &Pos, "\n");
   }
   if (Cfg->WindowsLabel[0] != '\0') {

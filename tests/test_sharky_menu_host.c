@@ -547,6 +547,7 @@ TestSingleSlotDualbootAndMultiOs (void)
     "lang = zh\n"
     "remember_last = 1\n"
     "title = 小米平板 6S Pro · 系统启动引导\n"
+    "brand = CJ Studio\n"
     "default = Arch\n"
     "once = hyperos\n"
     "windows_label = Windows 11 Pro\n"
@@ -557,6 +558,7 @@ TestSingleSlotDualbootAndMultiOs (void)
   assert (Cfg.HasLang == 1u && Cfg.Lang == SHARKY_LANG_ZH);
   assert (Cfg.RememberLast == 1u);
   assert (strcmp (Cfg.Title, "小米平板 6S Pro · 系统启动引导") == 0);
+  assert (strcmp (Cfg.Brand, "CJ Studio") == 0);
   assert (strcmp (Cfg.DefaultMatch, "Arch") == 0);
   assert (strcmp (Cfg.OnceMatch, "hyperos") == 0);
   assert (strcmp (Cfg.WindowsLabel, "Windows 11 Pro") == 0);
@@ -579,6 +581,7 @@ TestSingleSlotDualbootAndMultiOs (void)
   assert (strcmp (Cfg2.DefaultMatch, "Windows 11") == 0);
   assert (Cfg2.OnceMatch[0] == '\0');
   assert (strcmp (Cfg2.Title, "小米平板 6S Pro · 系统启动引导") == 0);
+  assert (strcmp (Cfg2.Brand, "CJ Studio") == 0);
   assert (strcmp (Cfg2.AndroidLabel, "小米澎湃 OS") == 0);
   assert (Cfg2.CustomCount == 1u && strcmp (Cfg2.Custom[0].Label, "Fedora Workstation") == 0);
 
@@ -804,6 +807,39 @@ main (int argc, char **argv)
     NULL
     );
   snprintf (PathBuf, sizeof (PathBuf), "%s/preview_16g_1tb_win_macos_en.ppm", OutDir);
+  WritePpm (PathBuf, &Fb);
+
+  /* Scene G: Actual sheng tri-boot layout — Windows 11 + macOS + HyperOS with one Fastboot utility
+   * (3 primary cards + 1 utility pill, HyperOS default, macOS selected, Chinese UI). */
+  SHARKY_MENU_SPEC SpecSheng;
+  SharkyInitMenuSpec (&SpecSheng, 0u);
+  SharkyCopyUtf8 (SpecSheng.ClockText, sizeof (SpecSheng.ClockText), "20:34");
+  SharkyCopyUtf8 (SpecSheng.HwInfo, sizeof (SpecSheng.HwInfo), "小米平板 6S Pro  ·  12 GB 内存  ·  512 GB 存储  ·  SM8550");
+  SpecSheng.ItemCount = 4u;
+  SharkyCopyUtf8 (SpecSheng.Items[0].Label, sizeof (SpecSheng.Items[0].Label), "Windows 11");
+  SharkyCopyUtf8 (SpecSheng.Items[0].Subtitle, sizeof (SpecSheng.Items[0].Subtitle), "ARM64 桌面系统 · 181 GB NTFS");
+  SpecSheng.Items[0].Icon = SharkyIconWindows; SpecSheng.Items[0].Role = SharkyRolePrimary; SpecSheng.Items[0].Shortcut = '1';
+  SharkyCopyUtf8 (SpecSheng.Items[1].Label, sizeof (SpecSheng.Items[1].Label), "macOS");
+  SharkyCopyUtf8 (SpecSheng.Items[1].Subtitle, sizeof (SpecSheng.Items[1].Subtitle), "苹果桌面系统 · 160 GB APFS");
+  SpecSheng.Items[1].Icon = SharkyIconMacOs; SpecSheng.Items[1].Role = SharkyRolePrimary; SpecSheng.Items[1].Shortcut = '2';
+  SharkyCopyUtf8 (SpecSheng.Items[2].Label, sizeof (SpecSheng.Items[2].Label), "HyperOS");
+  SharkyCopyUtf8 (SpecSheng.Items[2].Subtitle, sizeof (SpecSheng.Items[2].Subtitle), "原厂平板系统 · 128 GB");
+  SpecSheng.Items[2].Icon = SharkyIconHyperOs; SpecSheng.Items[2].Role = SharkyRolePrimary; SpecSheng.Items[2].Shortcut = '3';
+  SharkyCopyUtf8 (SpecSheng.Items[3].Label, sizeof (SpecSheng.Items[3].Label), "Fastboot");
+  SpecSheng.Items[3].Icon = SharkyIconFastboot; SpecSheng.Items[3].Role = SharkyRoleUtility;
+  SHARKY_MENU_LAYOUT LayoutSheng;
+  SharkyMenuRenderRich (
+    &Fb, &SpecSheng, 1u, 2u, 800u,
+    "5 秒后自动启动 macOS | 按任意键取消",
+    SHARKY_COL_STATUS_TX,
+    &LayoutSheng
+    );
+  assert (LayoutSheng.PrimaryCount == 3u && LayoutSheng.UtilityCount == 1u);
+  for (uint32_t i = 0u; i < 2u; i++) {
+    assert (LayoutSheng.CardRect[i].Y + LayoutSheng.CardRect[i].H < LayoutSheng.CardRect[i + 1u].Y);
+  }
+  assert (LayoutSheng.CardRect[2].Y + LayoutSheng.CardRect[2].H <= (int32_t)H);
+  snprintf (PathBuf, sizeof (PathBuf), "%s/preview_sheng_triboot_zh.ppm", OutDir);
   WritePpm (PathBuf, &Fb);
 
   /* cleared: post-clear 100% pure black (0x00000000) */
