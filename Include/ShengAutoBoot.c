@@ -2248,14 +2248,11 @@ ShengBootMacOs (
   if (Entry->InitrdPath[0] != '\0') {
     CHAR16 InitrdW[SHARKY_CFG_PATH_CAP];
     ShengAsciiToUtf16 (Entry->InitrdPath, InitrdW, SHARKY_CFG_PATH_CAP);
-    DEBUG ((DEBUG_ERROR, "[MACOS] Loading initrd %s into low RAM...\n", InitrdW));
     Status = ShengReadFileLowRam (Root, InitrdW, SIZE_128MB, &Initrd, &InitrdSz, &InitrdPages);
     if (EFI_ERROR (Status)) {
       DEBUG ((DEBUG_ERROR, "[MACOS] ERR: Failed reading initrd %s: %r\n", InitrdW, Status));
       goto Fail;
     }
-    DEBUG ((DEBUG_ERROR, "[MACOS] Initrd loaded: %u bytes @ 0x%lx (lowPages=%u)\n",
-            (UINT32)InitrdSz, (UINT64)(UINTN)Initrd, (UINT32)InitrdPages));
   }
 
 #if defined(SHENG_FASTBOOT_TEST_BUILD)
@@ -2279,7 +2276,6 @@ ShengBootMacOs (
   Request.Kexts          = NULL;
   Request.KextCount      = 0;
 
-  DEBUG ((DEBUG_ERROR, "[MACOS] Invoking DarwinBoot->Boot(%s) directly (no KEP, no Windows prep)...\n", KernelW));
   Status = Loader->Boot (Loader, &Request);
   DEBUG ((DEBUG_ERROR, "[MACOS] ERR: DarwinBoot->Boot returned %r\n", Status));
 

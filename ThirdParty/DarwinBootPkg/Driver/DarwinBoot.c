@@ -4,6 +4,7 @@
 #include <Library/BaseLib.h>
 #include <Library/BaseMemoryLib.h>
 #include <Library/DebugLib.h>
+#include <Library/CacheMaintenanceLib.h>
 #include <Library/IoLib.h>
 #include <Library/MemoryAllocationLib.h>
 #include <Library/UefiBootServicesTableLib.h>
@@ -60,6 +61,11 @@ typedef struct {
 } LAYOUT;
 
 STATIC EFI_HANDLE  mImage;
+STATIC BOOLEAN     mQuietConsole;
+
+#define QPrint(...)  do { if (!mQuietConsole) { Print (__VA_ARGS__); } } while (FALSE)
+#define QDebug(Expression)  do { if (!mQuietConsole) { DEBUG (Expression); } } while (FALSE)
+
 UINT64 EFIAPI DarwinCurrentEl (VOID);
 VOID EFIAPI DarwinEnter (UINT64 Args, UINT64 Entry, UINT64 Memory, UINT64 Size, UINT64 VideoBase, UINT64 VideoBytes);
 VOID EFIAPI DarwinFlush (UINT64 Memory, UINT64 Size);
@@ -84,6 +90,169 @@ ReadBootVideo (UINT64 Video[6])
   if (Status == EFI_NOT_FOUND) { return EFI_SUCCESS; }
   if (EFI_ERROR (Status)) { return Status; }
   return DarwinBootVideoFromGop (Gop, Video);
+}
+
+STATIC
+UINT64
+DarwinISqrt64 (UINT64 N)
+{
+  UINT64 Res = 0;
+  UINT64 Bit = 1ULL << 62;
+
+  while (Bit > N) { Bit >>= 2; }
+  while (Bit != 0) {
+    if (N >= Res + Bit) {
+      N -= Res + Bit;
+      Res = (Res >> 1) + Bit;
+    } else {
+      Res >>= 1;
+    }
+    Bit >>= 2;
+  }
+  return Res;
+}
+
+STATIC
+UINT32
+DarwinCoverage255 (INT64 Dist256)
+{
+  INT64 Cov = 128 - Dist256;
+
+  if (Cov <= 0) { return 0; }
+  if (Cov >= 256) { return 255; }
+  return (UINT32)((Cov * 255 + 128) >> 8);
+}
+
+//
+// Draw the white Apple silhouette over a black framebuffer while the kernel
+// payload is read. This is the only visible output of a normal handoff.
+//
+STATIC
+BOOLEAN
+DarwinDrawBootLogo (CONST UINT64 Video[6])
+{
+  UINT8   *Base;
+  UINT32  *Row;
+  UINT64  Stride;
+  UINT64  Height;
+  UINT64  Width;
+  UINT64  ShortSide;
+  UINT64  Square;
+  UINT64  Half;
+  UINT64  CenterX;
+  UINT64  CenterY;
+  INT64   HalfW256;
+  INT64   Cx256;
+  INT64   Cy256;
+  INT64   Y0;
+  INT64   Y1;
+  INT64   X0;
+  INT64   X1;
+  INT64   Py;
+  INT64   Px;
+
+  if ((Video[0] == 0) || (Video[0] & 3) != 0 || (Video[2] == 0) || (Video[3] == 0) ||
+      (Video[4] == 0) || (Video[5] != 32)) {
+    return FALSE;
+  }
+  Width  = Video[3];
+  Height = Video[4];
+  Stride = Video[2];
+  if ((Stride < Width * 4) || (Height > MAX_UINT64 / Stride) ||
+      (Video[0] > MAX_UINT64 - Stride * Height)) {
+    return FALSE;
+  }
+  Base = (UINT8 *)(UINTN)Video[0];
+
+  // Clear the whole scan-out area first so no firmware text survives.
+  SetMem (Base, (UINTN)(Stride * Height), 0);
+
+  ShortSide = (Width < Height) ? Width : Height;
+  Square = (Height * 42) / 100;
+  if (Square > ShortSide) { Square = ShortSide; }
+  Square &= ~1ULL;
+  if (Square < 64) {
+    WriteBackInvalidateDataCacheRange (Base, (UINTN)(Stride * Height));
+    return TRUE;
+  }
+  Half = Square / 2;
+  CenterX = Width / 2;
+  CenterY = Height / 2;
+  HalfW256 = (INT64)(Half << 8);
+  Cx256 = (INT64)(CenterX << 8);
+  Cy256 = (INT64)(CenterY << 8);
+  Y0 = (INT64)CenterY - (INT64)Half;
+  Y1 = (INT64)CenterY + (INT64)Half;
+  X0 = (INT64)CenterX - (INT64)Half;
+  X1 = (INT64)CenterX + (INT64)Half;
+
+  for (Py = Y0; Py < Y1; Py++) {
+    INT64 Ny;
+    INT64 Py256;
+
+    if ((Py < 0) || (Py >= (INT64)Height)) { continue; }
+    Py256 = (Py << 8) + 128;
+    Ny = ((Py256 - Cy256) * 1000) / HalfW256;
+    if ((Ny <= -760) || (Ny >= 470)) { continue; }
+    Row = (UINT32 *)(Base + (UINTN)Py * (UINTN)Stride);
+    for (Px = X0; Px < X1; Px++) {
+      INT64 Px256;
+      INT64 Nx;
+      INT64 Dul;
+      INT64 Dur;
+      INT64 Dll;
+      INT64 Dlr;
+      INT64 DiffL;
+      INT64 HL;
+      INT64 DLeft;
+      INT64 DiffR;
+      INT64 HR;
+      INT64 DRight;
+      INT64 DiffLR;
+      INT64 HLR;
+      INT64 DBody;
+      INT64 DBite;
+      INT64 DLeafA;
+      INT64 DLeafB;
+      INT64 DLeaf;
+      INT64 DNorm;
+      UINT32 Cov;
+
+      if ((Px < 0) || (Px >= (INT64)Width)) { continue; }
+      Px256 = (Px << 8) + 128;
+      Nx = ((Px256 - Cx256) * 1000) / HalfW256;
+      if ((Nx <= -660) || (Nx >= 660)) { continue; }
+
+      Dul = (INT64)DarwinISqrt64 ((UINT64)((Nx + 165) * (Nx + 165) + (Ny + 35) * (Ny + 35))) - 268;
+      Dur = (INT64)DarwinISqrt64 ((UINT64)((Nx - 165) * (Nx - 165) + (Ny + 35) * (Ny + 35))) - 268;
+      Dll = (INT64)DarwinISqrt64 ((UINT64)((Nx + 122) * (Nx + 122) + (Ny - 235) * (Ny - 235))) - 218;
+      Dlr = (INT64)DarwinISqrt64 ((UINT64)((Nx - 122) * (Nx - 122) + (Ny - 235) * (Ny - 235))) - 218;
+      DiffL = Dul - Dll;
+      if (DiffL < 0) { DiffL = -DiffL; }
+      HL = (DiffL < 145) ? (145 - DiffL) : 0;
+      DLeft = ((Dul < Dll) ? Dul : Dll) - (HL * HL) / (4 * 145);
+      DiffR = Dur - Dlr;
+      if (DiffR < 0) { DiffR = -DiffR; }
+      HR = (DiffR < 145) ? (145 - DiffR) : 0;
+      DRight = ((Dur < Dlr) ? Dur : Dlr) - (HR * HR) / (4 * 145);
+      DiffLR = DLeft - DRight;
+      if (DiffLR < 0) { DiffLR = -DiffLR; }
+      HLR = (DiffLR < 85) ? (85 - DiffLR) : 0;
+      DBody = ((DLeft < DRight) ? DLeft : DRight) - (HLR * HLR) / (4 * 85);
+      DBite = (INT64)DarwinISqrt64 ((UINT64)((Nx - 445) * (Nx - 445) + (Ny + 15) * (Ny + 15))) - 228;
+      if (-DBite > DBody) { DBody = -DBite; }
+      DLeafA = (INT64)DarwinISqrt64 ((UINT64)((Nx + 22) * (Nx + 22) + (Ny + 510) * (Ny + 510))) - 224;
+      DLeafB = (INT64)DarwinISqrt64 ((UINT64)((Nx - 190) * (Nx - 190) + (Ny + 328) * (Ny + 328))) - 224;
+      DLeaf = (DLeafA > DLeafB) ? DLeafA : DLeafB;
+      DNorm = (DBody < DLeaf) ? DBody : DLeaf;
+      Cov = DarwinCoverage255 ((DNorm * HalfW256) / 1000);
+      if (Cov != 0) {
+        Row[Px] = 0xFF000000U | (Cov << 16) | (Cov << 8) | Cov;
+      }
+    }
+  }
+  WriteBackInvalidateDataCacheRange (Base, (UINTN)(Stride * Height));
+  return TRUE;
 }
 
 STATIC
@@ -115,7 +284,7 @@ ReadFile (
   Status = File->GetInfo (File, &gEfiFileInfoGuid, &InfoSize, Info);
   if (EFI_ERROR (Status)) { goto Done; }
   if ((Info->Attribute & EFI_FILE_DIRECTORY) || (Info->FileSize == 0) || (Info->FileSize > Limit)) {
-    Print (L"DARWINBOOT: %s attr %lx size %lu limit %lu\n", Path, (UINT64)Info->Attribute, (UINT64)Info->FileSize, (UINT64)Limit);
+    QPrint (L"DARWINBOOT: %s attr %lx size %lu limit %lu\n", Path, (UINT64)Info->Attribute, (UINT64)Info->FileSize, (UINT64)Limit);
     Status = EFI_BAD_BUFFER_SIZE;
     goto Done;
   }
@@ -1069,7 +1238,7 @@ DarwinShengPreEbsHandoff (CONST CHAR8 *CommandLine)
     }
   }
 
-  DEBUG ((DEBUG_ERROR, "DARWINBOOT: sheng pre-EBS handoff hce=0x%x ufs_smmu_detached=%u\n", Hce, Detached));
+  QDebug ((DEBUG_ERROR, "DARWINBOOT: sheng pre-EBS handoff hce=0x%x ufs_smmu_detached=%u\n", Hce, Detached));
 }
 
 STATIC
@@ -1162,25 +1331,30 @@ Boot (
   UINTN                           FdtReclaimCount;
 
   (VOID)This;
+  mQuietConsole = FALSE;
   if ((Request == NULL) || (Request->Volume == NULL) || (Request->KernelPath == NULL)) { return EFI_INVALID_PARAMETER; }
   if ((Request->KextCount != 0) || (Request->DeviceTree != NULL) || (Request->DeviceTreeSize != 0) ||
       (DarwinCurrentEl () != 4)) {
-    Print (L"DARWINBOOT: unsupported inputs or exception level; firmware retained\n");
+    QPrint (L"DARWINBOOT: unsupported inputs or exception level; firmware retained\n");
     return EFI_UNSUPPORTED;
   }
   if (!RamdiskLayout (Request->Ramdisk, Request->RamdiskSize, &RamdiskExpandedSize, &RamdiskPacked)) {
-    Print (L"DARWINBOOT: ramdisk layout rejected, %lu bytes\n", (UINT64)Request->RamdiskSize);
+    QPrint (L"DARWINBOOT: ramdisk layout rejected, %lu bytes\n", (UINT64)Request->RamdiskSize);
     return EFI_BAD_BUFFER_SIZE;
   }
   ZeroMem (CommandLine, sizeof (CommandLine));
   if (Request->BootArgs != NULL) {
     for (Index = 0; Request->BootArgs[Index] != 0; Index++) {
       if ((Index >= sizeof (CommandLine) - 1) || (Request->BootArgs[Index] > 0x7f)) {
-        Print (L"DARWINBOOT: boot args rejected at %lu\n", (UINT64)Index);
+        QPrint (L"DARWINBOOT: boot args rejected at %lu\n", (UINT64)Index);
         return EFI_BAD_BUFFER_SIZE;
       }
       CommandLine[Index] = (CHAR8)Request->BootArgs[Index];
     }
+  }
+  (VOID)ReadBootVideo (Video);
+  if (DarwinDrawBootLogo (Video)) {
+    mQuietConsole = TRUE;
   }
   Root = NULL;
   Image = NULL;
@@ -1339,7 +1513,7 @@ Boot (
                     );
         if (DarwinWindowSizeValid (DynSize) && (Kernel.Base - HeadPrefix <= MAX_UINT64 - DynSize)) {
           WindowSize = DynSize;
-          Print (L"DARWINBOOT: window auto 0x%lx (config 0x%lx, high 0x%lx..0x%lx usable 0x%lx)\n",
+          QPrint (L"DARWINBOOT: window auto 0x%lx (config 0x%lx, high 0x%lx..0x%lx usable 0x%lx)\n",
                  (UINT64)WindowSize, (UINT64)ConfigWindowSize, (UINT64)HighMin, (UINT64)HighMax, (UINT64)HighUsable);
         }
       }
@@ -1349,7 +1523,7 @@ Boot (
     HeadSize = ALIGN_VALUE (HeadPrefix + Layout.Used + DARWIN_WINDOW_RESERVE (WindowSize), SIZE_16KB);
     Status = AllocateSpan (WindowSize, HeadSize, WindowFloor, &Address);
     if (EFI_ERROR (Status) && (WindowSize != ConfigWindowSize)) {
-      Print (L"DARWINBOOT: window auto 0x%lx failed (%r), falling back to config 0x%lx\n",
+      QPrint (L"DARWINBOOT: window auto 0x%lx failed (%r), falling back to config 0x%lx\n",
              (UINT64)WindowSize, Status, (UINT64)ConfigWindowSize);
       WindowSize = ConfigWindowSize;
       HeadSize = ALIGN_VALUE (HeadPrefix + Layout.Used + DARWIN_WINDOW_RESERVE (WindowSize), SIZE_16KB);
@@ -1368,7 +1542,7 @@ Boot (
   PolicyAddress = Layout.Policy;
   Used = HeadPrefix + Layout.Used;
   if (Used > WindowSize - BLOCK_SIZE) {
-    Print (L"DARWINBOOT: used %lu window %lu kernel %lu ramdisk %lu\n", (UINT64)Used, (UINT64)WindowSize, (UINT64)(Kernel.End - Kernel.Base), (UINT64)RamdiskBytes);
+    QPrint (L"DARWINBOOT: used %lu window %lu kernel %lu ramdisk %lu\n", (UINT64)Used, (UINT64)WindowSize, (UINT64)(Kernel.End - Kernel.Base), (UINT64)RamdiskBytes);
     Status = EFI_BAD_BUFFER_SIZE;
     goto Fail;
   }
@@ -1427,7 +1601,7 @@ Boot (
     Status = GetMap (&Map, &Capacity, &MapSize, &Key, &Stride);
     if (EFI_ERROR (Status)) { goto Fail; }
   }
-  Print (L"DARWINBOOT: ARM64 va=0x%lx pa=0x%lx args=0x%lx entry=0x%lx owned=0x%lx prefix=0x%lx\n",
+  QPrint (L"DARWINBOOT: ARM64 va=0x%lx pa=0x%lx args=0x%lx entry=0x%lx owned=0x%lx prefix=0x%lx\n",
          Kernel.Base, Address + HeadPrefix, ArgsAddress, EntryAddress, (UINT64)WindowSize, HeadPrefix);
   VolumeIsLogicalPartition = FALSE;
   {
@@ -1451,7 +1625,7 @@ Boot (
   if (OutsideBootServices &&
       !DarwinAllowOutsideBootServices (OutsideBootServices, Inputs[DARWIN_INPUT_PAYLOAD_DISK].Size,
                                        VolumeIsLogicalPartition, HasFdtInitrd)) {
-    Print (L"DARWINBOOT: payload disk not located; disabling outside-bs for safety\n");
+    QPrint (L"DARWINBOOT: payload disk not located; disabling outside-bs for safety\n");
     OutsideBootServices = FALSE;
   }
   ReleaseOutsideSplashTail = (OutsideOffset != MAX_UINTN) &&
@@ -1494,10 +1668,10 @@ Boot (
       DarwinReleaseOutsidePayload (Map, &MapSize, Capacity, Stride, Address, WindowSize, Inputs);
     }
     DarwinWriteInputs ((UINT8 *)(UINTN)(TreeAddress + InputsOffset), Inputs);
-    Print (L"DARWINBOOT: payload disk 0x%lx + 0x%lx type %d state %x usable 0x%lx\n",
+    QPrint (L"DARWINBOOT: payload disk 0x%lx + 0x%lx type %d state %x usable 0x%lx\n",
            Inputs[DARWIN_INPUT_PAYLOAD_DISK].Base, Inputs[DARWIN_INPUT_PAYLOAD_DISK].Size, (INT32)Inputs[DARWIN_INPUT_PAYLOAD_DISK].Type,
            Inputs[DARWIN_INPUT_PAYLOAD_DISK].State, Inputs[DARWIN_INPUT_PAYLOAD_DISK].Usable);
-    Print (L"DARWINBOOT: initrd buffer 0x%lx + 0x%lx type %d state %x usable 0x%lx\n",
+    QPrint (L"DARWINBOOT: initrd buffer 0x%lx + 0x%lx type %d state %x usable 0x%lx\n",
            Inputs[DARWIN_INPUT_INITRD].Base, Inputs[DARWIN_INPUT_INITRD].Size, (INT32)Inputs[DARWIN_INPUT_INITRD].Type,
            Inputs[DARWIN_INPUT_INITRD].State, Inputs[DARWIN_INPUT_INITRD].Usable);
   }
@@ -1525,7 +1699,7 @@ Boot (
                        InputEx, InputExCount,
                        (UINT8 *)(UINTN)(TreeAddress + OutsideOffset), OutsideCapacity, &OutsideBytes);
     }
-    Print (L"DARWINBOOT: free memory outside the window: %lu ranges of %lu, 0x%lx bytes (fdt=0x%lx bs=%u splash-tail=0x%lx pil=0x%lx fdt-reclaim=0x%lx kept=%lu)\n",
+    QPrint (L"DARWINBOOT: free memory outside the window: %lu ranges of %lu, 0x%lx bytes (fdt=0x%lx bs=%u splash-tail=0x%lx pil=0x%lx fdt-reclaim=0x%lx kept=%lu)\n",
            (UINT64)OutsideCount, (UINT64)OutsideCapacity, OutsideBytes, FirmwareFdt,
            OutsideBootServices ? 1U : 0U, SplashTailBytes, UnusedPilBytes, FdtReclaimBytes, (UINT64)OutsideKeptCount);
     for (Offset = 0; Offset + Stride <= MapSize; Offset += Stride) {
@@ -1535,11 +1709,11 @@ Boot (
       if ((Desc->NumberOfPages == 0) || (Desc->NumberOfPages > (MAX_UINT64 - DStart) / EFI_PAGE_SIZE)) { continue; }
       DEnd = DStart + Desc->NumberOfPages * EFI_PAGE_SIZE;
       if ((DEnd > 0xB0000000ULL) && (DStart < 0xD0000000ULL) && !DarwinMemoryOutsideReleasable (Desc->Type)) {
-        Print (L"DARWINBOOT: dxe-hole 0x%lx + 0x%lx type=%u\n", DStart, DEnd - DStart, Desc->Type);
+        QPrint (L"DARWINBOOT: dxe-hole 0x%lx + 0x%lx type=%u\n", DStart, DEnd - DStart, Desc->Type);
       }
     }
     for (Index = 0; Index < OutsideCount; Index++) {
-      Print (L"DARWINBOOT: outside 0x%lx + 0x%lx\n",
+      QPrint (L"DARWINBOOT: outside 0x%lx + 0x%lx\n",
              DarwinRangeBase ((UINT8 *)(UINTN)(TreeAddress + OutsideOffset), Index),
              DarwinRangeSize ((UINT8 *)(UINTN)(TreeAddress + OutsideOffset), Index));
     }
@@ -1551,54 +1725,54 @@ Boot (
       Status = EFI_LOAD_ERROR;
       goto Fail;
     }
-    Print (L"DARWINBOOT: window head=0x%lx usable=0x%lx excluded ranges=%lu of %lu\n",
+    QPrint (L"DARWINBOOT: window head=0x%lx usable=0x%lx excluded ranges=%lu of %lu\n",
            HeadSize, Args->MemorySizeActual, (UINT64)ExcludedCount, (UINT64)ExcludedCapacity);
     for (Index = 0; Index < ExcludedCount; Index++) {
-      Print (L"DARWINBOOT: excluded 0x%lx + 0x%lx\n", DarwinRangeBase (Excluded, Index), DarwinRangeSize (Excluded, Index));
+      QPrint (L"DARWINBOOT: excluded 0x%lx + 0x%lx\n", DarwinRangeBase (Excluded, Index), DarwinRangeSize (Excluded, Index));
     }
   }
-  Print (L"DARWINBOOT: video base=0x%lx display=%lu row=%lu width=%lu height=%lu depth=%lu\n",
+  QPrint (L"DARWINBOOT: video base=0x%lx display=%lu row=%lu width=%lu height=%lu depth=%lu\n",
          Video[0], Video[1], Video[2], Video[3], Video[4], Video[5]);
-  Print (L"DARWINBOOT: command line: %a\n", CommandLine);
-  Print (L"DARWINBOOT: inputs validated; exiting boot services\n");
+  QPrint (L"DARWINBOOT: command line: %a\n", CommandLine);
+  QPrint (L"DARWINBOOT: inputs validated; exiting boot services\n");
 
   //
   // The same facts in large type over the whole screen. The firmware's log
   // draws far larger than the text console, and the form feed clears the
   // screen first. This is what stays visible if the kernel never draws.
   //
-  DEBUG ((DEBUG_ERROR, "\fDARWINBOOT: hand-off to the kernel\n\n"));
-  DEBUG ((DEBUG_ERROR, "kernel   va 0x%lx  pa 0x%lx\n", Kernel.Base, Address + HeadPrefix));
+  QDebug ((DEBUG_ERROR, "\fDARWINBOOT: hand-off to the kernel\n\n"));
+  QDebug ((DEBUG_ERROR, "kernel   va 0x%lx  pa 0x%lx\n", Kernel.Base, Address + HeadPrefix));
   if (HeadPrefix != 0) {
-    DEBUG ((DEBUG_ERROR, "aperture va 0x%lx  pa 0x%lx  prefix 0x%lx\n", Args->VirtualBase, Address, HeadPrefix));
+    QDebug ((DEBUG_ERROR, "aperture va 0x%lx  pa 0x%lx  prefix 0x%lx\n", Args->VirtualBase, Address, HeadPrefix));
   }
-  DEBUG ((DEBUG_ERROR, "entry    pa 0x%lx\n", EntryAddress));
-  DEBUG ((DEBUG_ERROR, "args     pa 0x%lx  window 0x%lx bytes\n", ArgsAddress, (UINT64)WindowSize));
+  QDebug ((DEBUG_ERROR, "entry    pa 0x%lx\n", EntryAddress));
+  QDebug ((DEBUG_ERROR, "args     pa 0x%lx  window 0x%lx bytes\n", ArgsAddress, (UINT64)WindowSize));
   if (Excluded != NULL) {
-    DEBUG ((DEBUG_ERROR, "memory   usable 0x%lx  excluded ranges %lu\n", Args->MemorySizeActual, (UINT64)ExcludedCount));
+    QDebug ((DEBUG_ERROR, "memory   usable 0x%lx  excluded ranges %lu\n", Args->MemorySizeActual, (UINT64)ExcludedCount));
   }
   if (InputsOffset != MAX_UINTN) {
-    DEBUG ((DEBUG_ERROR, "disk     0x%lx + 0x%lx  type %d  state %x\n", Inputs[DARWIN_INPUT_PAYLOAD_DISK].Base,
+    QDebug ((DEBUG_ERROR, "disk     0x%lx + 0x%lx  type %d  state %x\n", Inputs[DARWIN_INPUT_PAYLOAD_DISK].Base,
             Inputs[DARWIN_INPUT_PAYLOAD_DISK].Size, (INT32)Inputs[DARWIN_INPUT_PAYLOAD_DISK].Type, Inputs[DARWIN_INPUT_PAYLOAD_DISK].State));
-    DEBUG ((DEBUG_ERROR, "initrd   0x%lx + 0x%lx  type %d  state %x\n", Inputs[DARWIN_INPUT_INITRD].Base,
+    QDebug ((DEBUG_ERROR, "initrd   0x%lx + 0x%lx  type %d  state %x\n", Inputs[DARWIN_INPUT_INITRD].Base,
             Inputs[DARWIN_INPUT_INITRD].Size, (INT32)Inputs[DARWIN_INPUT_INITRD].Type, Inputs[DARWIN_INPUT_INITRD].State));
   }
-  DEBUG ((DEBUG_ERROR, "video    base 0x%lx  %lux%lu  row %lu bytes  %lu bpp\n", Video[0], Video[3], Video[4], Video[2], Video[5]));
-  DEBUG ((DEBUG_ERROR, "entry words %08x %08x %08x %08x\n",
+  QDebug ((DEBUG_ERROR, "video    base 0x%lx  %lux%lu  row %lu bytes  %lu bpp\n", Video[0], Video[3], Video[4], Video[2], Video[5]));
+  QDebug ((DEBUG_ERROR, "entry words %08x %08x %08x %08x\n",
           ReadUnaligned32 ((CONST UINT32 *)(UINTN)(EntryAddress)),
           ReadUnaligned32 ((CONST UINT32 *)(UINTN)(EntryAddress + 4)),
           ReadUnaligned32 ((CONST UINT32 *)(UINTN)(EntryAddress + 8)),
           ReadUnaligned32 ((CONST UINT32 *)(UINTN)(EntryAddress + 12))));
-  DEBUG ((DEBUG_ERROR, "CurrentEL %lu  SCTLR_EL1 0x%lx  TCR_EL1 0x%lx\n", DarwinCurrentEl () >> 2, READ_SYSREG (sctlr_el1), READ_SYSREG (tcr_el1)));
+  QDebug ((DEBUG_ERROR, "CurrentEL %lu  SCTLR_EL1 0x%lx  TCR_EL1 0x%lx\n", DarwinCurrentEl () >> 2, READ_SYSREG (sctlr_el1), READ_SYSREG (tcr_el1)));
   {
     UINT64  Mmfr0 = READ_SYSREG (id_aa64mmfr0_el1);
-    DEBUG ((DEBUG_ERROR, "ID_AA64MMFR0_EL1 0x%lx  (PARange %lu, 4 KiB %a, 16 KiB %a)\n",
+    QDebug ((DEBUG_ERROR, "ID_AA64MMFR0_EL1 0x%lx  (PARange %lu, 4 KiB %a, 16 KiB %a)\n",
             Mmfr0, Mmfr0 & 0xF,
             (((Mmfr0 >> 28) & 0xF) == 0xF) ? "NOT supported" : "supported",
             (((Mmfr0 >> 20) & 0xF) != 0) ? "supported" : "NOT supported"));
   }
-  DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
-  DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green square in the bottom-right\ncorner marks the loader handoff before the kernel branch.\n"));
+  QDebug ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+  QDebug ((DEBUG_ERROR, "\nExiting boot services. A green square in the bottom-right\ncorner marks the loader handoff before the kernel branch.\n"));
   DarwinShengPreEbsHandoff (CommandLine);
   for (Attempt = 0; Attempt < 3; Attempt++) {
     MapSize = Capacity;
@@ -1670,6 +1844,13 @@ Boot (
   CpuDeadLoop ();
   return EFI_ABORTED;
 Fail:
+  if (mQuietConsole) {
+    mQuietConsole = FALSE;
+    if ((gST != NULL) && (gST->ConOut != NULL)) {
+      (VOID)gST->ConOut->ClearScreen (gST->ConOut);
+      (VOID)gST->ConOut->SetCursorPosition (gST->ConOut, 0, 0);
+    }
+  }
   if (Root != NULL) { Root->Close (Root); }
   if (Image != NULL) { FreePool (Image); }
   if (Tree != NULL) { FreePool (Tree); }
@@ -1679,7 +1860,7 @@ Fail:
   if (TreePath != NULL) { FreePool (TreePath); }
   if (Map != NULL) { FreePool (Map); }
   if (Address != 0) { gBS->FreePages (Address, EFI_SIZE_TO_PAGES (Allocated)); }
-  Print (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);
+  QPrint (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);
   return Status;
 }
 
@@ -1711,9 +1892,9 @@ DarwinBootEntry (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
   if (!EFI_ERROR (Status)) {
     Loaded->Unload = Unload;
     UINT32 El = (UINT32)(DarwinCurrentEl () >> 2);
-    DEBUG ((DEBUG_ERROR, "DARWINBOOT: loader v2 installed EL%u (ConOut=%p)\n", El, (gST != NULL) ? gST->ConOut : NULL));
+    QDebug ((DEBUG_ERROR, "DARWINBOOT: loader v2 installed EL%u (ConOut=%p)\n", El, (gST != NULL) ? gST->ConOut : NULL));
     if (gST != NULL && gST->ConOut != NULL) {
-      Print (L"DARWINBOOT: loader v2 installed EL%u\n", El);
+      QPrint (L"DARWINBOOT: loader v2 installed EL%u\n", El);
     }
   }
   return Status;
