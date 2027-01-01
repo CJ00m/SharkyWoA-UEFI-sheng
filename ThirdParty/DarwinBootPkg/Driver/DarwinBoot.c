@@ -19,6 +19,7 @@
 #include <Protocol/SimpleFileSystem.h>
 #include "BootArgs.h"
 #include "BootVideo.h"
+#include "DarwinBootLogo.h"
 #include "PackedRamdisk.h"
 #include "WindowSize.h"
 #include "MemoryWindow.h"
@@ -92,40 +93,9 @@ ReadBootVideo (UINT64 Video[6])
   return DarwinBootVideoFromGop (Gop, Video);
 }
 
-STATIC
-UINT64
-DarwinISqrt64 (UINT64 N)
-{
-  UINT64 Res = 0;
-  UINT64 Bit = 1ULL << 62;
-
-  while (Bit > N) { Bit >>= 2; }
-  while (Bit != 0) {
-    if (N >= Res + Bit) {
-      N -= Res + Bit;
-      Res = (Res >> 1) + Bit;
-    } else {
-      Res >>= 1;
-    }
-    Bit >>= 2;
-  }
-  return Res;
-}
-
-STATIC
-UINT32
-DarwinCoverage255 (INT64 Dist256)
-{
-  INT64 Cov = 128 - Dist256;
-
-  if (Cov <= 0) { return 0; }
-  if (Cov >= 256) { return 255; }
-  return (UINT32)((Cov * 255 + 128) >> 8);
-}
-
 //
-// Draw the white Apple silhouette over a black framebuffer while the kernel
-// payload is read. This is the only visible output of a normal handoff.
+// Draw the glossy Apple logo from the packed grayscale texture while the
+// kernel payload is read. This is the only visible output of a normal handoff.
 //
 STATIC
 BOOLEAN
@@ -134,22 +104,28 @@ DarwinDrawBootLogo (CONST UINT64 Video[6])
   UINT8   *Base;
   UINT32  *Row;
   UINT64  Stride;
-  UINT64  Height;
   UINT64  Width;
+  UINT64  Height;
   UINT64  ShortSide;
-  UINT64  Square;
-  UINT64  Half;
-  UINT64  CenterX;
-  UINT64  CenterY;
-  INT64   HalfW256;
-  INT64   Cx256;
-  INT64   Cy256;
-  INT64   Y0;
-  INT64   Y1;
-  INT64   X0;
-  INT64   X1;
-  INT64   Py;
-  INT64   Px;
+  UINT64  DstW;
+  UINT64  DstH;
+  UINT64  DstX;
+  UINT64  DstY;
+  UINT64  X;
+  UINT64  Y;
+  INT64   Uq;
+  INT64   Vq;
+  UINT32  Ix;
+  UINT32  Iy;
+  UINT32  Ix1;
+  UINT32  Iy1;
+  UINT32  Fx;
+  UINT32  Fy;
+  UINT32  P00;
+  UINT32  P10;
+  UINT32  P01;
+  UINT32  P11;
+  UINT32  V;
 
   if ((Video[0] == 0) || (Video[0] & 3) != 0 || (Video[2] == 0) || (Video[3] == 0) ||
       (Video[4] == 0) || (Video[5] != 32)) {
@@ -168,87 +144,40 @@ DarwinDrawBootLogo (CONST UINT64 Video[6])
   SetMem (Base, (UINTN)(Stride * Height), 0);
 
   ShortSide = (Width < Height) ? Width : Height;
-  Square = (Height * 42) / 100;
-  if (Square > ShortSide) { Square = ShortSide; }
-  Square &= ~1ULL;
-  if (Square < 64) {
+  DstH = (ShortSide * 212 + 500) / 1000;
+  DstH &= ~1ULL;
+  if (DstH < 64) {
     WriteBackInvalidateDataCacheRange (Base, (UINTN)(Stride * Height));
     return TRUE;
   }
-  Half = Square / 2;
-  CenterX = Width / 2;
-  CenterY = Height / 2;
-  HalfW256 = (INT64)(Half << 8);
-  Cx256 = (INT64)(CenterX << 8);
-  Cy256 = (INT64)(CenterY << 8);
-  Y0 = (INT64)CenterY - (INT64)Half;
-  Y1 = (INT64)CenterY + (INT64)Half;
-  X0 = (INT64)CenterX - (INT64)Half;
-  X1 = (INT64)CenterX + (INT64)Half;
+  DstW = (DstH * DARWIN_BOOT_LOGO_WIDTH + DARWIN_BOOT_LOGO_HEIGHT / 2) / DARWIN_BOOT_LOGO_HEIGHT;
+  DstX = (Width - DstW) / 2;
+  DstY = (Height * 49) / 100 - DstH / 2;
 
-  for (Py = Y0; Py < Y1; Py++) {
-    INT64 Ny;
-    INT64 Py256;
-
-    if ((Py < 0) || (Py >= (INT64)Height)) { continue; }
-    Py256 = (Py << 8) + 128;
-    Ny = ((Py256 - Cy256) * 1000) / HalfW256;
-    if ((Ny <= -760) || (Ny >= 470)) { continue; }
-    Row = (UINT32 *)(Base + (UINTN)Py * (UINTN)Stride);
-    for (Px = X0; Px < X1; Px++) {
-      INT64 Px256;
-      INT64 Nx;
-      INT64 Dul;
-      INT64 Dur;
-      INT64 Dll;
-      INT64 Dlr;
-      INT64 DiffL;
-      INT64 HL;
-      INT64 DLeft;
-      INT64 DiffR;
-      INT64 HR;
-      INT64 DRight;
-      INT64 DiffLR;
-      INT64 HLR;
-      INT64 DBody;
-      INT64 DBite;
-      INT64 DLeafA;
-      INT64 DLeafB;
-      INT64 DLeaf;
-      INT64 DNorm;
-      UINT32 Cov;
-
-      if ((Px < 0) || (Px >= (INT64)Width)) { continue; }
-      Px256 = (Px << 8) + 128;
-      Nx = ((Px256 - Cx256) * 1000) / HalfW256;
-      if ((Nx <= -660) || (Nx >= 660)) { continue; }
-
-      Dul = (INT64)DarwinISqrt64 ((UINT64)((Nx + 165) * (Nx + 165) + (Ny + 35) * (Ny + 35))) - 268;
-      Dur = (INT64)DarwinISqrt64 ((UINT64)((Nx - 165) * (Nx - 165) + (Ny + 35) * (Ny + 35))) - 268;
-      Dll = (INT64)DarwinISqrt64 ((UINT64)((Nx + 122) * (Nx + 122) + (Ny - 235) * (Ny - 235))) - 218;
-      Dlr = (INT64)DarwinISqrt64 ((UINT64)((Nx - 122) * (Nx - 122) + (Ny - 235) * (Ny - 235))) - 218;
-      DiffL = Dul - Dll;
-      if (DiffL < 0) { DiffL = -DiffL; }
-      HL = (DiffL < 145) ? (145 - DiffL) : 0;
-      DLeft = ((Dul < Dll) ? Dul : Dll) - (HL * HL) / (4 * 145);
-      DiffR = Dur - Dlr;
-      if (DiffR < 0) { DiffR = -DiffR; }
-      HR = (DiffR < 145) ? (145 - DiffR) : 0;
-      DRight = ((Dur < Dlr) ? Dur : Dlr) - (HR * HR) / (4 * 145);
-      DiffLR = DLeft - DRight;
-      if (DiffLR < 0) { DiffLR = -DiffLR; }
-      HLR = (DiffLR < 85) ? (85 - DiffLR) : 0;
-      DBody = ((DLeft < DRight) ? DLeft : DRight) - (HLR * HLR) / (4 * 85);
-      DBite = (INT64)DarwinISqrt64 ((UINT64)((Nx - 445) * (Nx - 445) + (Ny + 15) * (Ny + 15))) - 228;
-      if (-DBite > DBody) { DBody = -DBite; }
-      DLeafA = (INT64)DarwinISqrt64 ((UINT64)((Nx + 22) * (Nx + 22) + (Ny + 510) * (Ny + 510))) - 224;
-      DLeafB = (INT64)DarwinISqrt64 ((UINT64)((Nx - 190) * (Nx - 190) + (Ny + 328) * (Ny + 328))) - 224;
-      DLeaf = (DLeafA > DLeafB) ? DLeafA : DLeafB;
-      DNorm = (DBody < DLeaf) ? DBody : DLeaf;
-      Cov = DarwinCoverage255 ((DNorm * HalfW256) / 1000);
-      if (Cov != 0) {
-        Row[Px] = 0xFF000000U | (Cov << 16) | (Cov << 8) | Cov;
-      }
+  for (Y = 0; Y < DstH; Y++) {
+    Row = (UINT32 *)(Base + (UINTN)(DstY + Y) * (UINTN)Stride);
+    Vq = ((INT64)(2 * Y + 1) * DARWIN_BOOT_LOGO_HEIGHT * 128) / (INT64)DstH - 128;
+    if (Vq < 0) { Vq = 0; }
+    if (Vq > ((INT64)(DARWIN_BOOT_LOGO_HEIGHT - 1) << 8)) { Vq = (INT64)(DARWIN_BOOT_LOGO_HEIGHT - 1) << 8; }
+    Iy = (UINT32)(Vq >> 8);
+    Fy = (UINT32)(Vq & 255);
+    Iy1 = ((Iy + 1) < DARWIN_BOOT_LOGO_HEIGHT) ? (Iy + 1) : Iy;
+    for (X = 0; X < DstW; X++) {
+      Uq = ((INT64)(2 * X + 1) * DARWIN_BOOT_LOGO_WIDTH * 128) / (INT64)DstW - 128;
+      if (Uq < 0) { Uq = 0; }
+      if (Uq > ((INT64)(DARWIN_BOOT_LOGO_WIDTH - 1) << 8)) { Uq = (INT64)(DARWIN_BOOT_LOGO_WIDTH - 1) << 8; }
+      Ix = (UINT32)(Uq >> 8);
+      Fx = (UINT32)(Uq & 255);
+      Ix1 = ((Ix + 1) < DARWIN_BOOT_LOGO_WIDTH) ? (Ix + 1) : Ix;
+      P00 = mDarwinBootLogoTexture[Iy * DARWIN_BOOT_LOGO_WIDTH + Ix];
+      P10 = mDarwinBootLogoTexture[Iy * DARWIN_BOOT_LOGO_WIDTH + Ix1];
+      P01 = mDarwinBootLogoTexture[Iy1 * DARWIN_BOOT_LOGO_WIDTH + Ix];
+      P11 = mDarwinBootLogoTexture[Iy1 * DARWIN_BOOT_LOGO_WIDTH + Ix1];
+      V = (UINT32)(((UINT64)P00 * (256 - Fx) * (256 - Fy) +
+                    (UINT64)P10 * Fx * (256 - Fy) +
+                    (UINT64)P01 * (256 - Fx) * Fy +
+                    (UINT64)P11 * Fx * Fy + 32768) >> 16);
+      Row[DstX + X] = 0xFF000000U | (V << 16) | (V << 8) | V;
     }
   }
   WriteBackInvalidateDataCacheRange (Base, (UINTN)(Stride * Height));
@@ -1772,7 +1701,7 @@ Boot (
             (((Mmfr0 >> 20) & 0xF) != 0) ? "supported" : "NOT supported"));
   }
   QDebug ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
-  QDebug ((DEBUG_ERROR, "\nExiting boot services. A green square in the bottom-right\ncorner marks the loader handoff before the kernel branch.\n"));
+  QDebug ((DEBUG_ERROR, "\nExiting boot services.\n"));
   DarwinShengPreEbsHandoff (CommandLine);
   for (Attempt = 0; Attempt < 3; Attempt++) {
     MapSize = Capacity;

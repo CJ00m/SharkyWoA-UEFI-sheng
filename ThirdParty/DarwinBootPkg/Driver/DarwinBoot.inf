@@ -9,6 +9,8 @@
 
 [Sources]
   DarwinBoot.c
+  DarwinBootLogo.c
+  DarwinBootLogo.h
   PackedRamdisk.h
   MemoryWindow.h
   LoaderInputs.h
