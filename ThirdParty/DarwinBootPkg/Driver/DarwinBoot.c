@@ -101,8 +101,9 @@ STATIC
 BOOLEAN
 DarwinDrawBootLogo (CONST UINT64 Video[6])
 {
-  UINT8   *Base;
-  UINT32  *Row;
+  UINT8         *Base;
+  CONST UINT8   *Texture;
+  UINT32        *Row;
   UINT64  Stride;
   UINT64  Width;
   UINT64  Height;
@@ -138,7 +139,8 @@ DarwinDrawBootLogo (CONST UINT64 Video[6])
       (Video[0] > MAX_UINT64 - Stride * Height)) {
     return FALSE;
   }
-  Base = (UINT8 *)(UINTN)Video[0];
+  Base    = (UINT8 *)(UINTN)Video[0];
+  Texture = (CONST UINT8 *)mDarwinBootLogoTexture;
 
   // Clear the whole scan-out area first so no firmware text survives.
   SetMem (Base, (UINTN)(Stride * Height), 0);
@@ -169,10 +171,10 @@ DarwinDrawBootLogo (CONST UINT64 Video[6])
       Ix = (UINT32)(Uq >> 8);
       Fx = (UINT32)(Uq & 255);
       Ix1 = ((Ix + 1) < DARWIN_BOOT_LOGO_WIDTH) ? (Ix + 1) : Ix;
-      P00 = mDarwinBootLogoTexture[Iy * DARWIN_BOOT_LOGO_WIDTH + Ix];
-      P10 = mDarwinBootLogoTexture[Iy * DARWIN_BOOT_LOGO_WIDTH + Ix1];
-      P01 = mDarwinBootLogoTexture[Iy1 * DARWIN_BOOT_LOGO_WIDTH + Ix];
-      P11 = mDarwinBootLogoTexture[Iy1 * DARWIN_BOOT_LOGO_WIDTH + Ix1];
+      P00 = Texture[Iy * DARWIN_BOOT_LOGO_WIDTH + Ix];
+      P10 = Texture[Iy * DARWIN_BOOT_LOGO_WIDTH + Ix1];
+      P01 = Texture[Iy1 * DARWIN_BOOT_LOGO_WIDTH + Ix];
+      P11 = Texture[Iy1 * DARWIN_BOOT_LOGO_WIDTH + Ix1];
       V = (UINT32)(((UINT64)P00 * (256 - Fx) * (256 - Fy) +
                     (UINT64)P10 * Fx * (256 - Fy) +
                     (UINT64)P01 * (256 - Fx) * Fy +
